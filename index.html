@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pegyard</title>
+<style>
+  :root { --ink:#24303a; --paper:#f6f1e6; --line:#d8cfbd; --hot:#c8553d; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; background:#cfe0e2; color:var(--ink);
+    font:600 14px/1.3 ui-rounded,"SF Pro Rounded","Nunito","Segoe UI",system-ui,sans-serif; }
+  canvas { display:block; touch-action:none; }
+  button { font:inherit; color:inherit; cursor:pointer; }
+  button:focus-visible { outline:3px solid var(--hot); outline-offset:2px; }
+  .panel { position:fixed; background:var(--paper); border:2px solid var(--ink); border-radius:12px; }
+  #top { top:14px; left:14px; right:14px; display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+    background:none; border:0; pointer-events:none; }
+  #top > * { pointer-events:auto; }
+  h1 { font-size:22px; font-weight:800; margin:0 10px 0 2px; }
+  body.night h1 { color:var(--paper); }
+  .group { display:flex; background:var(--paper); border:2px solid var(--ink); border-radius:10px; overflow:hidden; }
+  .group button { border:0; background:none; padding:8px 12px; min-height:38px; }
+  .group button + button { border-left:1px solid var(--line); }
+  .group button:hover { background:#ebe3d2; }
+  .group button[aria-pressed=true] { background:var(--ink); color:var(--paper); }
+  .group button:disabled { opacity:.35; cursor:default; }
+  #tray { left:50%; bottom:14px; transform:translateX(-50%); padding:10px 12px; width:max-content; max-width:calc(100vw - 28px); }
+  #parts,#colors { display:flex; gap:6px; overflow-x:auto; padding:3px; }
+  #parts button { flex:none; border:2px solid var(--line); border-radius:8px; background:#fff; padding:6px 10px; min-height:36px; }
+  #parts button[aria-pressed=true] { border-color:var(--ink); background:#ebe3d2; }
+  #colors { margin-top:6px; }
+  #colors button { flex:none; width:32px; height:32px; border-radius:8px; border:2px solid rgba(0,0,0,.18); }
+  #colors button[aria-pressed=true] { border-color:var(--ink); box-shadow:inset 0 0 0 3px var(--paper); }
+  #count { font-variant-numeric:tabular-nums; padding:9px 12px; }
+  #help { right:14px; top:68px; width:250px; padding:14px 16px; font-weight:500; }
+  #help[hidden] { display:none; }
+  #help dl { display:grid; grid-template-columns:auto 1fr; gap:5px 12px; margin:0; }
+  #help dt { font-weight:800; } #help dd { margin:0; }
+  #toast { left:50%; top:76px; transform:translateX(-50%); padding:8px 14px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.on { opacity:1; }
+  @media (max-width:640px) { h1 { width:100%; } .group button { padding:8px 9px; } #help { top:160px; } }
+  @media (prefers-reduced-motion:reduce) { #toast { transition:none; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="top" class="panel">
+  <h1>Pegyard</h1>
+  <div class="group" id="tools">
+    <button data-tool="build">Build</button><button data-tool="paint">Paint</button><button data-tool="erase">Erase</button>
+  </div>
+  <div class="group">
+    <button id="rotate" title="R">Rotate</button><button id="undo" title="Ctrl+Z">Undo</button><button id="redo" title="Ctrl+Y">Redo</button>
+  </div>
+  <div class="group">
+    <button id="export">Export</button><button id="import">Import</button><button id="photo">Photo</button>
+    <button id="night">Night</button><button id="clear">Clear</button><button id="helpBtn" aria-expanded="false">Help</button>
+  </div>
+  <div class="group" id="count" aria-live="polite"></div>
+</div>
+<div id="help" class="panel" hidden>
+  <dl>
+    <dt>Click</dt><dd>Use the current tool</dd>
+    <dt>Right-click</dt><dd>Remove a piece</dd>
+    <dt>Drag</dt><dd>Orbit the camera</dd>
+    <dt>Right-drag</dt><dd>Pan</dd>
+    <dt>Scroll</dt><dd>Zoom</dd>
+    <dt>R</dt><dd>Rotate the piece</dd>
+    <dt>B / P / E</dt><dd>Build, paint, erase</dd>
+    <dt>[ and ]</dt><dd>Change color</dd>
+    <dt>Ctrl+Z / Y</dt><dd>Undo, redo</dd>
+  </dl>
+</div>
+<div id="tray" class="panel"><div id="parts"></div><div id="colors"></div></div>
+<div id="toast" class="panel" role="status"></div>
+<input id="file" type="file" accept=".json,application/json" hidden>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+/* ---------- Catalogue ---------- */
+const LEVEL = 0.4;        // height of one level; a block is three levels tall
+const HALF = 20;          // the yard spans -HALF..HALF on x and z
+const MAX_LEVEL = 120;
+const SAVE_KEY = 'pegyard-v1';
+const PARTS = {
+  b11: { name: 'Block 1×1', w: 1, d: 1, h: 3 },
+  b21: { name: 'Block 2×1', w: 2, d: 1, h: 3 },
+  b22: { name: 'Block 2×2', w: 2, d: 2, h: 3 },
+  b42: { name: 'Block 4×2', w: 4, d: 2, h: 3 },
+  s22: { name: 'Slab 2×2', w: 2, d: 2, h: 1 },
+  s42: { name: 'Slab 4×2', w: 4, d: 2, h: 1 },
+  s66: { name: 'Slab 6×6', w: 6, d: 6, h: 1 },
+  r22: { name: 'Ramp 2×2', w: 2, d: 2, h: 3, ramp: true },
+  p11: { name: 'Post', w: 1, d: 1, h: 6, post: true },
+};
+const COLORS = [
+  ['Clay', '#c8553d'], ['Marigold', '#e8a33d'], ['Moss', '#6b8f4e'], ['Lagoon', '#2f8f8b'], ['Sky', '#8fb8d0'],
+  ['Plum', '#6d4c7d'], ['Blush', '#e3a6a1'], ['Walnut', '#7a5238'], ['Chalk', '#efe9dc'], ['Ink', '#38434e'],
+];
+
+/* ---------- Scene ---------- */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+const canvas = renderer.domElement;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 400);
+camera.position.set(17, 15, 22);
+const controls = new OrbitControls(camera, canvas);
+controls.target.set(0, 2.5, 0);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI / 2 - 0.03;
+controls.minDistance = 4;
+controls.maxDistance = 90;
+
+const hemi = new THREE.HemisphereLight('#ffffff', '#9a8f78', 1.6);
+const sun = new THREE.DirectionalLight('#fff1d6', 2.4);
+sun.position.set(18, 34, 14);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.normalBias = 0.04;
+Object.assign(sun.shadow.camera, { left: -32, right: 32, top: 32, bottom: -32, near: 1, far: 90 });
+scene.add(hemi, sun);
+
+const pegGeo = new THREE.CylinderGeometry(0.27, 0.31, 0.2, 6);
+{
+  const base = new THREE.Mesh(
+    new RoundedBoxGeometry(HALF * 2 + 1, 0.8, HALF * 2 + 1, 2, 0.2),
+    new THREE.MeshStandardMaterial({ color: '#b9ab8c', roughness: 0.9 }));
+  base.position.y = -0.4;
+  base.receiveShadow = true;
+  const pegs = new THREE.InstancedMesh(pegGeo, base.material, (HALF * 2) ** 2);
+  const m = new THREE.Matrix4();
+  let i = 0;
+  for (let x = -HALF; x < HALF; x++) for (let z = -HALF; z < HALF; z++)
+    pegs.setMatrixAt(i++, m.makeTranslation(x + 0.5, 0.1, z + 0.5));
+  pegs.receiveShadow = true;
+  scene.add(base, pegs);
+}
+
+/* ---------- Geometry and materials (shared between pieces) ---------- */
+const geoCache = {};
+function partGeometry(id) {
+  if (geoCache[id]) return geoCache[id];
+  const { w, d, h, ramp, post } = PARTS[id];
+  const H = h * LEVEL, gap = 0.03, list = [];
+  if (ramp) {
+    const b = d / 2 - gap;
+    const s = new THREE.Shape([[-b, 0], [b, 0], [b, 0.25], [-d / 2 + 1, H], [-b, H]].map(p => new THREE.Vector2(...p)));
+    const g = new THREE.ExtrudeGeometry(s, { depth: w - gap * 2, bevelEnabled: false });
+    g.rotateY(-Math.PI / 2).translate(w / 2 - gap, 0, 0);
+    list.push(g);
+  } else if (post) {
+    list.push(new THREE.CylinderGeometry(0.3, 0.3, H, 6).toNonIndexed().translate(0, H / 2, 0));
+    for (const y of [0.1, H - 0.1])
+      list.push(new THREE.CylinderGeometry(0.47, 0.47, 0.2, 6).toNonIndexed().translate(0, y, 0));
+  } else {
+    list.push(new RoundedBoxGeometry(w - gap * 2, H, d - gap * 2, 2, 0.06).translate(0, H / 2, 0));
+  }
+  for (let x = 0; x < w; x++) for (let z = 0; z < (ramp ? 1 : d); z++)
+    list.push(pegGeo.toNonIndexed().translate(x - w / 2 + 0.5, H + 0.1, z - d / 2 + 0.5));
+  return geoCache[id] = mergeGeometries(list);
+}
+const materials = COLORS.map(([, c]) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55 }));
+
+/* ---------- World ----------
+   A piece is {p: part id, x, y, z: lowest corner cell, r: quarter turns, c: color index}. */
+const pieces = new Map();   // key -> { data, mesh, box }
+const cells = new Map();    // "x,y,z" -> piece key
+const keyOf = b => `${b.x},${b.y},${b.z}`;
+const footprint = b => { const t = PARTS[b.p]; return b.r % 2 ? [t.d, t.w] : [t.w, t.d]; };
+
+function* cellsOf(b) {
+  const [w, d] = footprint(b);
+  for (let x = 0; x < w; x++) for (let y = 0; y < PARTS[b.p].h; y++) for (let z = 0; z < d; z++)
+    yield `${b.x + x},${b.y + y},${b.z + z}`;
+}
+function fits(b) {
+  const [w, d] = footprint(b);
+  if (b.y < 0 || b.y + PARTS[b.p].h > MAX_LEVEL || b.x < -HALF || b.z < -HALF || b.x + w > HALF || b.z + d > HALF) return false;
+  for (const c of cellsOf(b)) if (cells.has(c)) return false;
+  return true;
+}
+function pose(mesh, b) {
+  const [w, d] = footprint(b);
+  mesh.position.set(b.x + w / 2, b.y * LEVEL, b.z + d / 2);
+  mesh.rotation.y = b.r * Math.PI / 2;
+}
+function insert(b) {
+  if (!fits(b)) return false;
+  const mesh = new THREE.Mesh(partGeometry(b.p), materials[b.c]);
+  mesh.castShadow = mesh.receiveShadow = true;
+  pose(mesh, b);
+  scene.add(mesh);
+  const [w, d] = footprint(b), key = keyOf(b);
+  const box = new THREE.Box3(
+    new THREE.Vector3(b.x, b.y * LEVEL, b.z),
+    new THREE.Vector3(b.x + w, (b.y + PARTS[b.p].h) * LEVEL, b.z + d));
+  pieces.set(key, { data: b, mesh, box });
+  for (const c of cellsOf(b)) cells.set(c, key);
+  return true;
+}
+function take(b) {
+  const key = keyOf(b), item = pieces.get(key);
+  if (!item) return;
+  scene.remove(item.mesh);
+  for (const c of cellsOf(item.data)) cells.delete(c);
+  pieces.delete(key);
+}
+
+/* ---------- History: every edit is {del: [...], add: [...]} ---------- */
+let past = [], future = [];
+const apply = (del, add) => { del.forEach(take); add.forEach(insert); changed(); };
+function commit(del, add) {
+  if (!del.length && !add.length) return;
+  past.push({ del, add });
+  if (past.length > 300) past.shift();
+  future = [];
+  apply(del, add);
+}
+function undo() { const e = past.pop(); if (e) { future.push(e); apply(e.add, e.del); } }
+function redo() { const e = future.pop(); if (e) { past.push(e); apply(e.del, e.add); } }
+
+const allData = () => [...pieces.values()].map(i => i.data);
+function changed() {
+  $('count').textContent = `${pieces.size} ${pieces.size === 1 ? 'piece' : 'pieces'}`;
+  $('undo').disabled = !past.length;
+  $('redo').disabled = !future.length;
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(allData())); } catch {}
+  refreshHover();
+}
+// Accept only well-formed pieces from files and storage.
+function clean(list) {
+  if (!Array.isArray(list)) throw new Error('Not a Pegyard file');
+  return list.filter(b => b && Object.hasOwn(PARTS, b.p) && [b.x, b.y, b.z, b.r, b.c].every(Number.isInteger)
+      && b.r >= 0 && b.r < 4 && b.c >= 0 && b.c < COLORS.length)
+    .map(({ p, x, y, z, r, c }) => ({ p, x, y, z, r, c }));
+}
+
+/* ---------- Pointing ---------- */
+const state = { tool: 'build', part: 'b42', color: 0, r: 0 };
+const ghost = new THREE.Mesh(partGeometry(state.part), new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.55, depthWrite: false }));
+const outline = new THREE.Box3Helper(new THREE.Box3(), '#ffffff');
+ghost.visible = outline.visible = false;
+scene.add(ghost, outline);
+
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), tmp = new THREE.Vector3();
+const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+let pointer = null, target = null;   // target: { item, point, normal }
+let candidate = null;
+
+function aim(e) {
+  ndc.set(e.x / innerWidth * 2 - 1, 1 - e.y / innerHeight * 2);
+  ray.setFromCamera(ndc, camera);
+  let best = null, dist = Infinity;
+  for (const item of pieces.values()) {
+    if (!ray.ray.intersectBox(item.box, tmp)) continue;
+    const d = tmp.distanceToSquared(ray.ray.origin);
+    if (d < dist) { dist = d; best = { item, point: tmp.clone() }; }
+  }
+  if (best) {
+    // The face is the one whose plane the hit point lies on.
+    const { min, max } = best.item.box, p = best.point;
+    let err = Infinity;
+    for (const a of ['x', 'y', 'z']) for (const [v, s] of [[min[a], -1], [max[a], 1]])
+      if (Math.abs(p[a] - v) < err) { err = Math.abs(p[a] - v); best.normal = new THREE.Vector3(); best.normal[a] = s; }
+    return best;
+  }
+  if (ray.ray.intersectPlane(ground, tmp) && Math.abs(tmp.x) < HALF && Math.abs(tmp.z) < HALF)
+    return { item: null, point: tmp.clone(), normal: new THREE.Vector3(0, 1, 0) };
+  return null;
+}
+function placement(t) {
+  const b = { p: state.part, x: 0, y: 0, z: 0, r: state.r, c: state.color };
+  const [w, d] = footprint(b), { point: p, normal: n } = t;
+  const along = (v, size, dir) => dir > 0 ? Math.round(v) : dir < 0 ? Math.round(v) - size : Math.round(v - size / 2);
+  const clamp = (v, size) => Math.max(-HALF, Math.min(HALF - size, v));
+  b.x = clamp(along(p.x, w, n.x), w);
+  b.z = clamp(along(p.z, d, n.z), d);
+  b.y = Math.max(0, n.y ? Math.round(p.y / LEVEL) : Math.floor(p.y / LEVEL + 1e-4));
+  // Rise out of anything in the way, or settle onto whatever is below.
+  if (!fits(b)) { do b.y++; while (b.y < MAX_LEVEL && !fits(b)); }
+  else while (b.y > 0 && fits({ ...b, y: b.y - 1 })) b.y--;
+  return fits(b) ? b : null;
+}
+function refreshHover() {
+  target = pointer && aim(pointer);
+  candidate = target && state.tool === 'build' ? placement(target) : null;
+  ghost.visible = !!candidate;
+  if (candidate) {
+    ghost.geometry = partGeometry(candidate.p);
+    ghost.material.color.set(COLORS[state.color][1]);
+    pose(ghost, candidate);
+  }
+  outline.visible = state.tool !== 'build' && !!target?.item;
+  if (outline.visible) outline.box.copy(target.item.box);
+}
+function useTool(e, erase) {
+  pointer = { x: e.clientX, y: e.clientY };
+  refreshHover();
+  const item = target?.item;
+  if (erase || state.tool === 'erase') { if (item) commit([item.data], []); }
+  else if (state.tool === 'paint') { if (item && item.data.c !== state.color) commit([item.data], [{ ...item.data, c: state.color }]); }
+  else if (candidate) commit([], [candidate]);
+  if (e.pointerType === 'touch') { pointer = null; refreshHover(); }
+}
+let down = null;
+canvas.addEventListener('pointerdown', e => { down = e.isPrimary ? { x: e.clientX, y: e.clientY } : null; });
+canvas.addEventListener('pointermove', e => {
+  if (e.pointerType === 'touch') return;
+  pointer = e.buttons ? null : { x: e.clientX, y: e.clientY };
+  refreshHover();
+});
+canvas.addEventListener('pointerup', e => {
+  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6 && e.button !== 1) useTool(e, e.button === 2);
+  down = null;
+});
+canvas.addEventListener('pointerleave', () => { pointer = null; refreshHover(); });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+/* ---------- Interface ---------- */
+function $(id) { return document.getElementById(id); }
+function sync() {
+  const press = (sel, test) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', test(b)));
+  press('#tools button', b => b.dataset.tool === state.tool);
+  press('#parts button', b => b.dataset.part === state.part);
+  press('#colors button', b => +b.dataset.color === state.color);
+  refreshHover();
+}
+const set = patch => { Object.assign(state, patch); sync(); };
+for (const [id, t] of Object.entries(PARTS)) {
+  const b = document.createElement('button');
+  b.textContent = t.name; b.dataset.part = id;
+  b.onclick = () => set({ part: id, tool: 'build' });
+  $('parts').append(b);
+}
+COLORS.forEach(([name, hex], i) => {
+  const b = document.createElement('button');
+  b.style.background = hex; b.title = name; b.setAttribute('aria-label', name); b.dataset.color = i;
+  b.onclick = () => set({ color: i });
+  $('colors').append(b);
+});
+document.querySelectorAll('#tools button').forEach(b => b.onclick = () => set({ tool: b.dataset.tool }));
+const rotate = () => set({ r: (state.r + 1) % 4 });
+$('rotate').onclick = rotate; $('undo').onclick = undo; $('redo').onclick = redo;
+$('clear').onclick = () => { if (pieces.size) { commit(allData(), []); toast('Yard cleared. Undo brings it back.'); } };
+$('helpBtn').onclick = () => { $('help').hidden = !$('help').hidden; $('helpBtn').setAttribute('aria-expanded', !$('help').hidden); };
+
+let toastTimer;
+function toast(msg) {
+  $('toast').textContent = msg; $('toast').classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2600);
+}
+function download(url, name) { const a = document.createElement('a'); a.href = url; a.download = name; a.click(); }
+$('export').onclick = () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(allData())], { type: 'application/json' }));
+  download(url, 'pegyard-build.json');
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('import').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try { commit(allData(), clean(JSON.parse(await file.text()))); toast(`Loaded ${pieces.size} pieces.`); }
+  catch { toast('That file is not a Pegyard build.'); }
+};
+$('photo').onclick = () => {
+  ghost.visible = outline.visible = false;
+  renderer.render(scene, camera);
+  download(canvas.toDataURL('image/png'), 'pegyard.png');
+  refreshHover();
+};
+let night = false;
+function setNight(on) {
+  night = on;
+  document.body.classList.toggle('night', on);
+  $('night').setAttribute('aria-pressed', on);
+  scene.background = new THREE.Color(on ? '#1b2740' : '#cfe0e2');
+  scene.fog = new THREE.Fog(scene.background, 60, 140);
+  hemi.intensity = on ? 0.5 : 1.6;
+  sun.intensity = on ? 0.9 : 2.4;
+  sun.color.set(on ? '#a9c0ff' : '#fff1d6');
+}
+$('night').onclick = () => setNight(!night);
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey || e.metaKey) {
+    if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+    else if (k === 'y') { e.preventDefault(); redo(); }
+    return;
+  }
+  if (e.altKey) return;
+  const n = COLORS.length;
+  if (k === 'r') rotate();
+  else if (k === 'b') set({ tool: 'build' });
+  else if (k === 'p') set({ tool: 'paint' });
+  else if (k === 'e') set({ tool: 'erase' });
+  else if (k === '[') set({ color: (state.color + n - 1) % n });
+  else if (k === ']') set({ color: (state.color + 1) % n });
+});
+
+/* ---------- Starter build: a small lookout tower ---------- */
+function starter() {
+  const out = [], put = (p, x, y, z, c, r = 0) => out.push({ p, x, y, z, r, c });
+  for (let i = 0; i < 5; i++) {
+    const y = i * 3, c = i % 2 ? 8 : 3;
+    if (i % 2) { put('b42', -3, y, -3, c, 1); put('b42', -1, y, -3, c); put('b42', 1, y, -1, c, 1); put('b42', -3, y, 1, c); }
+    else { put('b42', -3, y, -3, c); put('b42', 1, y, -3, c, 1); put('b42', -1, y, 1, c); put('b42', -3, y, -1, c, 1); }
+  }
+  put('s66', -3, 15, -3, 7);
+  for (const x of [-3, 2]) for (const z of [-3, 2]) put('p11', x, 16, z, 1);
+  put('b22', -1, 16, -1, 1);
+  put('s66', -3, 22, -3, 0);
+  put('b22', -1, 23, -1, 0);
+  put('r22', -1, 0, 3, 6);
+  put('b22', 6, 0, 4, 2); put('b11', 6, 3, 4, 2); put('b22', -8, 0, 5, 2); put('b21', -8, 3, 5, 2);
+  return out;
+}
+
+/* ---------- Start ---------- */
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+setNight(false);
+let saved = null;
+try { saved = clean(JSON.parse(localStorage.getItem(SAVE_KEY))); } catch {}
+(saved ?? starter()).forEach(insert);
+changed();
+sync();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>
