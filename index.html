@@ -24,9 +24,13 @@
   .group button:hover { background:#ebe3d2; }
   .group button[aria-pressed=true] { background:var(--ink); color:var(--paper); }
   .group button:disabled { opacity:.35; cursor:default; }
-  #tray { left:50%; bottom:14px; transform:translateX(-50%); padding:10px 12px; width:max-content; max-width:calc(100vw - 28px); }
-  #parts,#colors { display:flex; gap:6px; overflow-x:auto; padding:3px; }
-  #parts button { flex:none; border:2px solid var(--line); border-radius:8px; background:#fff; padding:6px 10px; min-height:36px; }
+  #tray { left:50%; bottom:14px; transform:translateX(-50%); padding:8px 12px 10px; width:min(880px,calc(100vw - 28px)); }
+  #tabs,#parts,#colors { display:flex; gap:6px; overflow-x:auto; padding:3px; scrollbar-width:thin; }
+  #tabs button { flex:none; border:0; background:none; border-radius:8px; padding:6px 11px; min-height:34px; }
+  #tabs button:hover { background:#ebe3d2; }
+  #tabs button[aria-pressed=true] { background:var(--ink); color:var(--paper); }
+  #parts button { flex:none; width:84px; border:2px solid var(--line); border-radius:8px; background:#fff; padding:3px 3px 5px; font-size:12px; }
+  #parts canvas { width:100%; height:58px; object-fit:contain; pointer-events:none; }
   #parts button[aria-pressed=true] { border-color:var(--ink); background:#ebe3d2; }
   #colors { margin-top:6px; }
   #colors button { flex:none; width:32px; height:32px; border-radius:8px; border:2px solid rgba(0,0,0,.18); }
@@ -52,7 +56,7 @@
 <div id="top" class="panel">
   <h1>Pegyard</h1>
   <div class="group" id="tools">
-    <button data-tool="build">Build</button><button data-tool="paint">Paint</button><button data-tool="erase">Erase</button>
+    <button data-tool="build">Build</button><button data-tool="paint">Paint</button><button data-tool="erase">Erase</button><button data-tool="play">Play</button>
   </div>
   <div class="group">
     <button id="rotate" title="R">Rotate</button><button id="undo" title="Ctrl+Z">Undo</button><button id="redo" title="Ctrl+Y">Redo</button>
@@ -72,11 +76,13 @@
     <dt>Scroll</dt><dd>Zoom</dd>
     <dt>R</dt><dd>Rotate the piece</dd>
     <dt>B / P / E</dt><dd>Build, paint, erase</dd>
+    <dt>T</dt><dd>Play: click things to make them move</dd>
+    <dt>1 to 5</dt><dd>Switch parts tab</dd>
     <dt>[ and ]</dt><dd>Change color</dd>
     <dt>Ctrl+Z / Y</dt><dd>Undo, redo</dd>
   </dl>
 </div>
-<div id="tray" class="panel"><div id="parts"></div><div id="colors"></div></div>
+<div id="tray" class="panel"><div id="tabs"></div><div id="parts"></div><div id="colors"></div></div>
 <div id="toast" class="panel" role="status"></div>
 <input id="file" type="file" accept=".json,application/json" hidden>
 
@@ -88,19 +94,75 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /* ---------- Catalogue ---------- */
 const LEVEL = 0.4;        // height of one level; a block is three levels tall
-const HALF = 20;          // the yard spans -HALF..HALF on x and z
+const HALF = 48;          // the world spans -HALF..HALF on x and z
+const YARD = 20;          // the pegged yard in the middle
 const MAX_LEVEL = 120;
 const SAVE_KEY = 'pegyard-v1';
+/* Sizes are in cells (w, d) and levels (h).
+   boxes: solid parts as [x, y, z, w, h, d], for pieces with gaps in them. Default: one full box.
+   make:  draws a custom shape (see SHAPES). pegs: false leaves the top smooth.
+   tint:  colour picked for you when you choose the piece. poke: what the Play tool does. */
+const CATS = { block: 'Blocks', slab: 'Slabs', shape: 'Shapes', plate: 'Base plates', fun: 'Objects' };
 const PARTS = {
-  b11: { name: 'Block 1×1', w: 1, d: 1, h: 3 },
-  b21: { name: 'Block 2×1', w: 2, d: 1, h: 3 },
-  b22: { name: 'Block 2×2', w: 2, d: 2, h: 3 },
-  b42: { name: 'Block 4×2', w: 4, d: 2, h: 3 },
-  s22: { name: 'Slab 2×2', w: 2, d: 2, h: 1 },
-  s42: { name: 'Slab 4×2', w: 4, d: 2, h: 1 },
-  s66: { name: 'Slab 6×6', w: 6, d: 6, h: 1 },
-  r22: { name: 'Ramp 2×2', w: 2, d: 2, h: 3, ramp: true },
-  p11: { name: 'Post', w: 1, d: 1, h: 6, post: true },
+  b11: { cat: 'block', name: 'Block 1×1', w: 1, d: 1, h: 3 },
+  b21: { cat: 'block', name: 'Block 2×1', w: 2, d: 1, h: 3 },
+  b31: { cat: 'block', name: 'Block 3×1', w: 3, d: 1, h: 3 },
+  b41: { cat: 'block', name: 'Block 4×1', w: 4, d: 1, h: 3 },
+  b22: { cat: 'block', name: 'Block 2×2', w: 2, d: 2, h: 3 },
+  b32: { cat: 'block', name: 'Block 3×2', w: 3, d: 2, h: 3 },
+  b42: { cat: 'block', name: 'Block 4×2', w: 4, d: 2, h: 3 },
+  b62: { cat: 'block', name: 'Block 6×2', w: 6, d: 2, h: 3 },
+  b44: { cat: 'block', name: 'Block 4×4', w: 4, d: 4, h: 3 },
+  g22: { cat: 'block', name: 'Glass 2×2', w: 2, d: 2, h: 3, tint: 4, glass: true },
+  g42: { cat: 'block', name: 'Glass 4×2', w: 4, d: 2, h: 3, tint: 4, glass: true },
+
+  s11: { cat: 'slab', name: 'Slab 1×1', w: 1, d: 1, h: 1 },
+  s21: { cat: 'slab', name: 'Slab 2×1', w: 2, d: 1, h: 1 },
+  s41: { cat: 'slab', name: 'Slab 4×1', w: 4, d: 1, h: 1 },
+  s22: { cat: 'slab', name: 'Slab 2×2', w: 2, d: 2, h: 1 },
+  s42: { cat: 'slab', name: 'Slab 4×2', w: 4, d: 2, h: 1 },
+  s44: { cat: 'slab', name: 'Slab 4×4', w: 4, d: 4, h: 1 },
+  s66: { cat: 'slab', name: 'Slab 6×6', w: 6, d: 6, h: 1 },
+  t11: { cat: 'slab', name: 'Smooth 1×1', w: 1, d: 1, h: 1, pegs: false },
+  t22: { cat: 'slab', name: 'Smooth 2×2', w: 2, d: 2, h: 1, pegs: false },
+  t42: { cat: 'slab', name: 'Smooth 4×2', w: 4, d: 2, h: 1, pegs: false },
+
+  r22: { cat: 'shape', name: 'Ramp 2×2', w: 2, d: 2, h: 3, make: 'ramp', pegs: 'back' },
+  r42: { cat: 'shape', name: 'Ramp 4×2', w: 4, d: 2, h: 3, make: 'ramp', pegs: 'back' },
+  i22: { cat: 'shape', name: 'Overhang', w: 2, d: 2, h: 3, make: 'overhang', boxes: [[0, 0, 0, 2, 3, 1], [0, 2, 1, 2, 1, 1]] },
+  st3: { cat: 'shape', name: 'Stairs', w: 2, d: 3, h: 3, boxes: [[0, 0, 0, 2, 3, 1], [0, 0, 0, 2, 2, 2], [0, 0, 0, 2, 1, 3]] },
+  a41: { cat: 'shape', name: 'Arch 4×1', w: 4, d: 1, h: 3, make: 'arch', boxes: [[0, 0, 0, 1, 3, 1], [3, 0, 0, 1, 3, 1], [1, 2, 0, 2, 1, 1]] },
+  a61: { cat: 'shape', name: 'Arch 6×1', w: 6, d: 1, h: 6, make: 'arch', boxes: [[0, 0, 0, 1, 6, 1], [5, 0, 0, 1, 6, 1], [1, 4, 0, 4, 2, 1]] },
+  c11: { cat: 'shape', name: 'Round 1×1', w: 1, d: 1, h: 3, make: 'round' },
+  c22: { cat: 'shape', name: 'Round 2×2', w: 2, d: 2, h: 3, make: 'round' },
+  k11: { cat: 'shape', name: 'Cone 1×1', w: 1, d: 1, h: 3, make: 'cone', pegs: false },
+  k22: { cat: 'shape', name: 'Cone 2×2', w: 2, d: 2, h: 6, make: 'cone', pegs: false },
+  p11: { cat: 'shape', name: 'Post', w: 1, d: 1, h: 6, make: 'post' },
+  w21: { cat: 'shape', name: 'Window', w: 2, d: 1, h: 6, make: 'window' },
+  d21: { cat: 'shape', name: 'Door', w: 2, d: 1, h: 6, make: 'door', poke: 'swing' },
+  f41: { cat: 'shape', name: 'Fence', w: 4, d: 1, h: 3, make: 'fence', pegs: false },
+
+  p88: { cat: 'plate', name: 'Plate 8×8', w: 8, d: 8, h: 1, tint: 2 },
+  p168: { cat: 'plate', name: 'Plate 16×8', w: 16, d: 8, h: 1, tint: 2 },
+  p1616: { cat: 'plate', name: 'Plate 16×16', w: 16, d: 16, h: 1, tint: 2 },
+  rds: { cat: 'plate', name: 'Road', w: 8, d: 8, h: 1, tint: 2, make: 'road', arms: 'ns', pegs: false },
+  rdc: { cat: 'plate', name: 'Road bend', w: 8, d: 8, h: 1, tint: 2, make: 'road', arms: 'se', pegs: false },
+  rdt: { cat: 'plate', name: 'Road T', w: 8, d: 8, h: 1, tint: 2, make: 'road', arms: 'nse', pegs: false },
+  rdx: { cat: 'plate', name: 'Crossroads', w: 8, d: 8, h: 1, tint: 2, make: 'road', arms: 'nsew', pegs: false },
+  pnd: { cat: 'plate', name: 'Pond', w: 8, d: 8, h: 1, tint: 2, make: 'pond', pegs: false },
+
+  tree: { cat: 'fun', name: 'Tree', w: 2, d: 2, h: 9, tint: 2, make: 'tree', pegs: false },
+  flower: { cat: 'fun', name: 'Flower', w: 1, d: 1, h: 3, tint: 6, make: 'flower', pegs: false, poke: 'hop' },
+  gnome: { cat: 'fun', name: 'Gnome', w: 1, d: 1, h: 5, tint: 3, make: 'gnome', pegs: false, poke: 'hop' },
+  duck: { cat: 'fun', name: 'Duck', w: 2, d: 2, h: 4, tint: 1, make: 'duck', pegs: false, poke: 'hop' },
+  dino: { cat: 'fun', name: 'Dino', w: 5, d: 2, h: 9, tint: 2, make: 'dino', pegs: false, poke: 'hop' },
+  car: { cat: 'fun', name: 'Car', w: 4, d: 2, h: 4, tint: 0, make: 'car', pegs: false, poke: 'drive' },
+  rocket: { cat: 'fun', name: 'Rocket', w: 2, d: 2, h: 12, tint: 0, make: 'rocket', pegs: false, poke: 'launch' },
+  balloon: { cat: 'fun', name: 'Balloon', w: 3, d: 3, h: 12, tint: 5, make: 'balloon', pegs: false },
+  mill: { cat: 'fun', name: 'Windmill', w: 3, d: 3, h: 12, tint: 8, make: 'mill', pegs: false, poke: 'boost' },
+  flag: { cat: 'fun', name: 'Flag', w: 1, d: 1, h: 9, tint: 0, make: 'flag', pegs: false },
+  lamp: { cat: 'fun', name: 'Lamp', w: 1, d: 1, h: 7, tint: 9, make: 'lamp', pegs: false, light: 2.5 },
+  fire: { cat: 'fun', name: 'Campfire', w: 2, d: 2, h: 3, tint: 7, make: 'fire', pegs: false, light: 1 },
 };
 const COLORS = [
   ['Clay', '#c8553d'], ['Marigold', '#e8a33d'], ['Moss', '#6b8f4e'], ['Lagoon', '#2f8f8b'], ['Sky', '#8fb8d0'],
@@ -119,73 +181,303 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 400);
 camera.position.set(17, 15, 22);
 const controls = new OrbitControls(camera, canvas);
-controls.target.set(0, 2.5, 0);
+controls.target.set(0, 1, 0);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI / 2 - 0.03;
 controls.minDistance = 4;
-controls.maxDistance = 90;
+controls.maxDistance = 130;
 
 const hemi = new THREE.HemisphereLight('#ffffff', '#9a8f78', 1.6);
 const sun = new THREE.DirectionalLight('#fff1d6', 2.4);
-sun.position.set(18, 34, 14);
+const sunOffset = new THREE.Vector3(24, 46, 19);
+sun.position.copy(sunOffset);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.normalBias = 0.04;
-Object.assign(sun.shadow.camera, { left: -32, right: 32, top: 32, bottom: -32, near: 1, far: 90 });
-scene.add(hemi, sun);
+Object.assign(sun.shadow.camera, { left: -32, right: 32, top: 32, bottom: -32, near: 1, far: 110 });
+scene.add(hemi, sun, sun.target);
 
 const pegGeo = new THREE.CylinderGeometry(0.27, 0.31, 0.2, 6);
 {
   const base = new THREE.Mesh(
-    new RoundedBoxGeometry(HALF * 2 + 1, 0.8, HALF * 2 + 1, 2, 0.2),
+    new RoundedBoxGeometry(YARD * 2 + 1, 0.8, YARD * 2 + 1, 2, 0.2),
     new THREE.MeshStandardMaterial({ color: '#b9ab8c', roughness: 0.9 }));
   base.position.y = -0.4;
   base.receiveShadow = true;
-  const pegs = new THREE.InstancedMesh(pegGeo, base.material, (HALF * 2) ** 2);
+  const pegs = new THREE.InstancedMesh(pegGeo, base.material, (YARD * 2) ** 2);
   const m = new THREE.Matrix4();
   let i = 0;
-  for (let x = -HALF; x < HALF; x++) for (let z = -HALF; z < HALF; z++)
+  for (let x = -YARD; x < YARD; x++) for (let z = -YARD; z < YARD; z++)
     pegs.setMatrixAt(i++, m.makeTranslation(x + 0.5, 0.1, z + 0.5));
   pegs.receiveShadow = true;
-  scene.add(base, pegs);
+  const field = new THREE.Mesh(new RoundedBoxGeometry(HALF * 2 + 2, 1, HALF * 2 + 2, 2, 0.3),
+    new THREE.MeshStandardMaterial({ color: '#a9b98a', roughness: 1 }));
+  field.position.y = -0.52;
+  field.receiveShadow = true;
+  scene.add(base, pegs, field);
 }
 
-/* ---------- Geometry and materials (shared between pieces) ---------- */
-const geoCache = {};
-function partGeometry(id) {
-  if (geoCache[id]) return geoCache[id];
-  const { w, d, h, ramp, post } = PARTS[id];
-  const H = h * LEVEL, gap = 0.03, list = [];
-  if (ramp) {
-    const b = d / 2 - gap;
-    const s = new THREE.Shape([[-b, 0], [b, 0], [b, 0.25], [-d / 2 + 1, H], [-b, H]].map(p => new THREE.Vector2(...p)));
-    const g = new THREE.ExtrudeGeometry(s, { depth: w - gap * 2, bevelEnabled: false });
-    g.rotateY(-Math.PI / 2).translate(w / 2 - gap, 0, 0);
-    list.push(g);
-  } else if (post) {
-    list.push(new THREE.CylinderGeometry(0.3, 0.3, H, 6).toNonIndexed().translate(0, H / 2, 0));
-    for (const y of [0.1, H - 0.1])
-      list.push(new THREE.CylinderGeometry(0.47, 0.47, 0.2, 6).toNonIndexed().translate(0, y, 0));
-  } else {
-    list.push(new RoundedBoxGeometry(w - gap * 2, H, d - gap * 2, 2, 0.06).translate(0, H / 2, 0));
-  }
-  for (let x = 0; x < w; x++) for (let z = 0; z < (ramp ? 1 : d); z++)
-    list.push(pegGeo.toNonIndexed().translate(x - w / 2 + 0.5, H + 0.1, z - d / 2 + 0.5));
-  return geoCache[id] = mergeGeometries(list);
+/* ---------- Shapes ----------
+   A model is a list of nodes. Each node merges its shapes by material, and may move on its own.
+   Material names: 'main' (piece colour), 'tint' (see-through piece colour), 'pane', 'glow', 'fire',
+   or any '#hex' for a fixed colour. */
+const box = (w, h, d) => new RoundedBoxGeometry(w, h, d, 1, Math.min(w, h, d) * 0.15);
+const cyl = (top, bottom, h, sides = 14) => new THREE.CylinderGeometry(top, bottom, h, sides);
+const ball = (r, x = 1, y = 1, z = 1) => new THREE.SphereGeometry(r, 16, 12).scale(x, y, z);
+const GAP = 0.03;
+function extrude(points, w) {   // profile drawn in (z, y), pulled along x
+  const s = points instanceof THREE.Shape ? points : new THREE.Shape(points.map(p => new THREE.Vector2(...p)));
+  return new THREE.ExtrudeGeometry(s, { depth: w - GAP * 2, bevelEnabled: false, curveSegments: 16 });
 }
-const materials = COLORS.map(([, c]) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55 }));
+const SHAPES = {
+  ramp(k, { w, d }, H) {
+    const b = d / 2 - GAP;
+    k.add(extrude([[-b, 0], [b, 0], [b, 0.25], [-d / 2 + 1, H], [-b, H]], w).rotateY(-Math.PI / 2), 'main', w / 2 - GAP);
+  },
+  overhang(k, { w, d }, H) {
+    const b = d / 2 - GAP;
+    k.add(extrude([[-b, 0], [-d / 2 + 1, 0], [b, H - 0.3], [b, H], [-b, H]], w).rotateY(-Math.PI / 2), 'main', w / 2 - GAP);
+  },
+  arch(k, { w, d, boxes }, H) {
+    const b = w / 2 - GAP, s = new THREE.Shape();
+    s.moveTo(-b, 0); s.lineTo(1 - w / 2, 0);
+    s.absellipse(0, 0, w / 2 - 1, boxes[2][1] * LEVEL, Math.PI, 0, true);
+    s.lineTo(b, 0); s.lineTo(b, H); s.lineTo(-b, H);
+    k.add(extrude(s, d), 'main', 0, 0, GAP - d / 2);
+  },
+  round(k, { w }, H) { k.add(cyl(w / 2 - GAP, w / 2 - GAP, H, 28), 'main', 0, H / 2); },
+  cone(k, { w }, H) { k.add(cyl(w * 0.1, w / 2 - GAP, H, 28), 'main', 0, H / 2); },
+  post(k, _, H) {
+    k.add(cyl(0.3, 0.3, H, 6), 'main', 0, H / 2);
+    for (const y of [0.1, H - 0.1]) k.add(cyl(0.47, 0.47, 0.2, 6), 'main', 0, y);
+  },
+  window(k, _, H) {
+    for (const x of [-0.87, 0, 0.87]) k.add(box(x ? 0.2 : 0.1, H, x ? 0.94 : 0.3), 'main', x, H / 2);
+    for (const y of [0.12, H - 0.12]) k.add(box(1.94, 0.24, 0.94), 'main', 0, y);
+    k.add(box(1.94, 0.1, 0.3), 'main', 0, H / 2);
+    k.add(box(1.7, H - 0.3, 0.08), 'pane', 0, H / 2);
+  },
+  door(k, _, H) {
+    for (const x of [-0.89, 0.89]) k.add(box(0.16, H, 0.94), 'main', x, H / 2);
+    k.add(box(1.94, 0.24, 0.94), 'main', 0, H - 0.12);
+    k.node('door', -0.8, 0, 0.25);
+    k.add(box(1.58, H - 0.28, 0.14), '#8a5a3a', 0.8, (H - 0.24) / 2);
+    for (const y of [0.6, 1.5]) k.add(box(1.1, 0.62, 0.2), '#a06d48', 0.8, y);
+    k.add(ball(0.09), '#e8c15a', 1.4, 1.05, 0.14);
+  },
+  fence(k, _, H) {
+    for (let x = -1.5; x < 2; x++) { k.add(box(0.26, H - 0.2, 0.26), 'main', x, H / 2 - 0.1); k.add(cyl(0, 0.2, 0.22, 4), 'main', x, H - 0.1, 0, 0, Math.PI / 4); }
+    for (const y of [0.35, 0.8]) k.add(box(3.94, 0.16, 0.12), 'main', 0, y);
+  },
+  road(k, { arms }, H) {
+    k.add(new RoundedBoxGeometry(7.94, H, 7.94, 2, 0.06), 'main', 0, H / 2);
+    const flat = (w, d, c, x, z, up) => k.add(new THREE.BoxGeometry(w, 0.02, d), c, x, H + up, z);
+    const dirs = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] };
+    flat(4, 4, '#4a4f55', 0, 0, 0.01);
+    for (const a of arms) {
+      const [x, z] = dirs[a];
+      flat(x ? 1.97 : 4, z ? 1.97 : 4, '#4a4f55', x * 2.985, z * 2.985, 0.01);
+      for (const t of arms.length > 2 ? [3.2] : [1.2, 3.2]) flat(x ? 0.9 : 0.16, z ? 0.9 : 0.16, '#f1e6c4', x * t, z * t, 0.03);
+    }
+    // Pegs only on the verges.
+    for (let x = -3.5; x < 4; x++) for (let z = -3.5; z < 4; z++) {
+      const ax = Math.abs(x) > 2, az = Math.abs(z) > 2;
+      const paved = !ax && !az || ax && !az && arms.includes(x > 0 ? 'e' : 'w') || az && !ax && arms.includes(z > 0 ? 's' : 'n');
+      if (!paved) k.add(pegGeo, 'main', x, H + 0.1, z);
+    }
+  },
+  pond(k, _, H) {
+    k.add(new RoundedBoxGeometry(7.94, H, 7.94, 2, 0.06), 'main', 0, H / 2);
+    k.add(cyl(3.05, 3.05, 0.04, 40), '#d9c79a', 0, H + 0.01);
+    k.add(cyl(2.8, 2.8, 0.05, 40), '#5fa9c4', 0, H + 0.03);
+    for (const [x, z, r] of [[-1.6, -1.1, 0.4], [-1, -1.7, 0.28], [1.7, 1.2, 0.34]]) k.add(cyl(r, r, 0.05, 9), '#5d9155', x, H + 0.07, z);
+    k.add(ball(0.13), '#f0b6c4', -1.6, H + 0.17, -1.1);
+    for (let x = -3.5; x < 4; x++) for (let z = -3.5; z < 4; z++)
+      if (Math.hypot(x, z) > 3.4) k.add(pegGeo, 'main', x, H + 0.1, z);
+  },
+  tree(k) {
+    k.add(cyl(0.2, 0.28, 1.1, 8), '#7a5238', 0, 0.5);
+    [[0.97, 1.5, 1.45], [0.78, 1.3, 2.2], [0.55, 1.1, 2.95]].forEach(([r, h, y], i) => k.add(cyl(0.06, r, h, 9), 'main', 0, y, 0, 0, i));
+  },
+  flower(k) {
+    k.add(cyl(0.05, 0.06, 0.8, 6), '#5d9155', 0, 0.4);
+    k.add(ball(0.2, 1, 0.25, 0.5), '#5d9155', 0.17, 0.3, 0, 0, 0, 0.5);
+    for (let i = 0; i < 6; i++) k.add(ball(0.15, 1, 0.6, 1), 'main', Math.cos(i * Math.PI / 3) * 0.24, 0.88, Math.sin(i * Math.PI / 3) * 0.24);
+    k.add(ball(0.14), '#f2c84b', 0, 0.94);
+  },
+  gnome(k) {
+    k.add(cyl(0.2, 0.42, 0.8, 14), 'main', 0, 0.45);
+    for (const x of [-0.17, 0.17]) k.add(ball(0.17, 1, 0.6, 1.4), '#4b3527', x, 0.09, 0.14);
+    for (const x of [-0.37, 0.37]) k.add(ball(0.12), '#efc3a0', x, 0.5, 0.12);
+    k.add(ball(0.28), '#efc3a0', 0, 0.98);
+    k.add(ball(0.24, 1, 1.25, 0.6), '#f4f0e6', 0, 0.78, 0.2);
+    k.add(ball(0.07), '#e29a83', 0, 0.99, 0.3);
+    for (const x of [-0.11, 0.11]) k.add(ball(0.035), '#24303a', x, 1.08, 0.25);
+    k.add(cyl(0.02, 0.34, 0.8, 14), '#8c3f5c', 0, 1.5, -0.04, -0.08);
+  },
+  duck(k) {
+    k.add(ball(0.62, 0.95, 0.72, 1.25), 'main', 0, 0.46, -0.08);
+    k.add(cyl(0.02, 0.24, 0.5, 8), 'main', 0, 0.72, -0.8, -0.9);
+    k.add(ball(0.36), 'main', 0, 1.12, 0.42);
+    k.add(ball(0.2, 1, 0.4, 1.3), '#e07b39', 0, 1.06, 0.78);
+    for (const x of [-1, 1]) { k.add(ball(0.055), '#24303a', x * 0.18, 1.22, 0.71); k.add(ball(0.36, 0.3, 0.7, 1.1), 'main', x * 0.56, 0.52, -0.12); }
+  },
+  dino(k) {
+    k.add(ball(0.85, 1.35, 0.85, 0.9), 'main', -0.2, 1.15);
+    for (const x of [-0.85, 0.4]) for (const z of [-0.42, 0.42]) k.add(cyl(0.22, 0.26, 0.9, 10), 'main', x, 0.45, z);
+    k.add(cyl(0.03, 0.42, 1.5, 10), 'main', -1.62, 1.05, 0, 0, 0, 1.25);
+    k.add(cyl(0.22, 0.42, 1.9, 10), 'main', 1.05, 2.05, 0, 0, 0, -0.4);
+    k.add(ball(0.4, 1.35, 0.85, 0.9), 'main', 1.65, 3);
+    for (const z of [-0.27, 0.27]) k.add(ball(0.07), '#24303a', 1.8, 3.15, z);
+    for (let i = 0; i < 5; i++) k.add(cyl(0, 0.17, 0.4, 4), '#e8a33d', -1.05 + i * 0.42, 1.88 - Math.abs(i - 2) * 0.07 + 0.08);
+  },
+  car(k) {
+    k.add(box(3.8, 0.5, 1.6), 'main', 0, 0.55);
+    k.add(box(1.9, 0.6, 1.4), 'main', -0.25, 1.1);
+    k.add(box(1.94, 0.36, 1.15), '#bfe0ea', -0.25, 1.1);
+    k.add(box(1.5, 0.36, 1.44), '#bfe0ea', -0.25, 1.1);
+    for (const x of [-1.15, 1.15]) for (const z of [-0.78, 0.78]) { k.add(cyl(0.36, 0.36, 0.3, 18), '#2b3138', x, 0.36, z, Math.PI / 2); k.add(cyl(0.16, 0.16, 0.34, 10), '#d8d8d2', x, 0.36, z, Math.PI / 2); }
+    for (const z of [-0.5, 0.5]) { k.add(ball(0.14, 0.5, 1, 1), 'glow', 1.9, 0.62, z); k.add(ball(0.12, 0.5, 1, 1), '#a8322a', -1.9, 0.62, z); }
+  },
+  rocket(k) {
+    k.add(cyl(0.6, 0.5, 2.7, 20), '#efe9dc', 0, 1.95);
+    k.add(cyl(0.03, 0.6, 1.4, 20), 'main', 0, 4);
+    k.add(cyl(0.62, 0.62, 0.14, 20), 'main', 0, 2.1);
+    k.add(cyl(0.34, 0.46, 0.35, 16), '#4a4f55', 0, 0.45);
+    for (let i = 0; i < 3; i++) { const a = i * Math.PI * 2 / 3; k.add(box(0.75, 1.2, 0.12), 'main', Math.cos(a) * 0.62, 0.7, -Math.sin(a) * 0.62, 0, a); }
+    k.add(cyl(0.27, 0.27, 0.12, 18), 'main', 0, 2.75, 0.56, Math.PI / 2);
+    k.add(cyl(0.19, 0.19, 0.16, 18), '#8fb8d0', 0, 2.75, 0.57, Math.PI / 2);
+    k.node('flame', 0, 0.3, 0);
+    k.add(cyl(0.36, 0, 1.6, 12), 'fire', 0, -0.8);
+  },
+  balloon(k) {
+    k.node('bob');
+    k.add(ball(1.45, 1, 1.05, 1), 'main', 0, 3.2);
+    k.add(cyl(1.06, 0.36, 1.05, 16), 'main', 0, 1.78);
+    k.add(cyl(1.47, 1.47, 0.22, 28), '#efe9dc', 0, 3.2);
+    k.add(box(0.8, 0.6, 0.8), '#a06d48', 0, 0.42);
+    k.add(box(0.9, 0.12, 0.9), '#7a5238', 0, 0.74);
+    for (const x of [-0.34, 0.34]) for (const z of [-0.34, 0.34]) k.add(cyl(0.02, 0.02, 0.75, 4), '#7a5238', x * 0.9, 1.05, z * 0.9);
+  },
+  mill(k) {
+    k.add(cyl(0.72, 1.2, 3.3, 10), 'main', 0, 1.65);
+    k.add(cyl(0.05, 0.92, 1.1, 10), '#c8553d', 0, 3.85);
+    k.add(box(0.6, 1, 0.2), '#7a5238', 0, 0.5, 1.1, -0.14);
+    k.add(cyl(0.2, 0.2, 0.14, 12), '#8fb8d0', 0, 1.9, 0.94, Math.PI / 2);
+    k.node('spin', 0, 3, 1.05);
+    k.add(cyl(0.15, 0.15, 0.5, 10), '#4a4f55', 0, 0, -0.1, Math.PI / 2);
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2, at = (r, o) => [Math.cos(a) * r - Math.sin(a) * o, Math.sin(a) * r + Math.cos(a) * o];
+      k.add(box(1.4, 0.09, 0.09), '#7a5238', ...at(0.72, 0), 0.08, 0, 0, a);
+      k.add(box(1, 0.36, 0.04), '#f4f0e6', ...at(0.92, 0.2), 0.08, 0, 0, a);
+    }
+  },
+  flag(k, _, H) {
+    k.add(cyl(0.4, 0.45, 0.2, 6), '#4a4f55', 0, 0.1);
+    k.add(cyl(0.05, 0.06, H - 0.2, 8), '#d8d8d2', 0, H / 2);
+    k.add(ball(0.1), '#e8c15a', 0, H - 0.06);
+    k.node('wave', 0, H - 0.7, 0);
+    k.add(extrude([[0, -0.45], [1.6, 0], [0, 0.45]], 0.1), 'main', 0.04, 0, -0.02);
+  },
+  lamp(k) {
+    k.add(cyl(0.3, 0.42, 0.25, 6), 'main', 0, 0.125);
+    k.add(cyl(0.08, 0.1, 2, 8), 'main', 0, 1.1);
+    k.add(cyl(0.26, 0.14, 0.12, 6), 'main', 0, 2.1);
+    k.add(ball(0.27), 'glow', 0, 2.38);
+    k.add(cyl(0.06, 0.38, 0.2, 6), 'main', 0, 2.68);
+  },
+  fire(k) {
+    for (let i = 0; i < 8; i++) k.add(ball(0.19, 1, 0.75, 1), '#8f9296', Math.cos(i * Math.PI / 4) * 0.76, 0.12, Math.sin(i * Math.PI / 4) * 0.76);
+    for (let i = 0; i < 3; i++) k.add(cyl(0.1, 0.1, 1.1, 8), 'main', 0, 0.2 + i * 0.05, 0, Math.PI / 2, 0, i * Math.PI / 3);
+    k.node('flicker', 0, 0.25, 0);
+    k.add(cyl(0, 0.34, 0.95, 7), 'fire', 0, 0.45);
+    k.add(cyl(0, 0.18, 0.6, 6), 'glow', 0.16, 0.3, 0.2);
+    k.add(cyl(0, 0.16, 0.55, 6), 'fire', -0.2, 0.28, 0.12);
+  },
+};
+const boxesOf = t => t.boxes ?? [[0, 0, 0, t.w, t.h, t.d]];
+
+const models = {};
+function model(id) {
+  if (models[id]) return models[id];
+  const t = PARTS[id], nodes = [];
+  const k = {
+    node(move = null, x = 0, y = 0, z = 0) { nodes.push({ move, at: [x, y, z], lists: {} }); },
+    add(geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
+      const g = geo.index ? geo.toNonIndexed() : geo.clone();
+      if (rx) g.rotateX(rx);
+      if (ry) g.rotateY(ry);
+      if (rz) g.rotateZ(rz);
+      g.translate(x, y, z);
+      if (mat[0] === '#') {
+        const c = new THREE.Color(mat), n = g.attributes.position.count, a = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) c.toArray(a, i * 3);
+        g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+        mat = 'fixed';
+      }
+      (nodes.at(-1).lists[mat] ??= []).push(g);
+    },
+  };
+  k.node();
+  const main = t.glass ? 'tint' : 'main';
+  // Pegs come first, so they belong to the part that stays still.
+  if (t.pegs !== false) for (let x = 0; x < t.w; x++) for (let z = 0; z < (t.pegs === 'back' ? 1 : t.d); z++) {
+    const top = Math.max(...boxesOf(t).filter(b => x >= b[0] && x < b[0] + b[3] && z >= b[2] && z < b[2] + b[5]).map(b => b[1] + b[4]));
+    k.add(pegGeo, main, x - t.w / 2 + 0.5, top * LEVEL + 0.1, z - t.d / 2 + 0.5);
+  }
+  if (t.make) SHAPES[t.make](k, t, t.h * LEVEL);
+  else for (const [x, y, z, w, h, d] of boxesOf(t))
+    k.add(new RoundedBoxGeometry(w - GAP * 2, h * LEVEL, d - GAP * 2, 2, 0.06), main, x + (w - t.w) / 2, (y + h / 2) * LEVEL, z + (d - t.d) / 2);
+  return models[id] = nodes.map(n => ({ ...n, geos: Object.entries(n.lists).map(([mat, l]) => [mat, mergeGeometries(l)]) }));
+}
+
+const solid = COLORS.map(([, c]) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55 }));
+const seeThrough = COLORS.map(([, c]) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.1, transparent: true, opacity: 0.5 }));
+const shared = {
+  fixed: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 }),
+  pane: new THREE.MeshStandardMaterial({ color: '#cfeaf2', roughness: 0.05, transparent: true, opacity: 0.4 }),
+  glow: new THREE.MeshStandardMaterial({ color: '#ffe9b0', emissive: '#ffb84d', emissiveIntensity: 0.3 }),
+  fire: new THREE.MeshStandardMaterial({ color: '#ff8a2b', emissive: '#ff5a14', emissiveIntensity: 1 }),
+};
+const paintOf = c => mat => mat === 'main' ? solid[c] : mat === 'tint' ? seeThrough[c] : shared[mat];
+
+// Returns { root, rig, live }: root sits on the grid, rig is free to animate, live lists moving nodes.
+function assemble(id, material) {
+  const root = new THREE.Group(), rig = new THREE.Group(), live = [];
+  root.add(rig);
+  for (const n of model(id)) {
+    const g = n.move ? new THREE.Group() : rig;
+    if (n.move) { g.position.set(...n.at); g.visible = n.move !== 'flame'; rig.add(g); live.push({ move: n.move, g, y: n.at[1] }); }
+    for (const [mat, geo] of n.geos) {
+      const m = new THREE.Mesh(geo, material(mat));
+      m.castShadow = !['pane', 'glow', 'fire'].includes(mat);
+      m.receiveShadow = true;
+      g.add(m);
+    }
+  }
+  return { root, rig, live };
+}
 
 /* ---------- World ----------
    A piece is {p: part id, x, y, z: lowest corner cell, r: quarter turns, c: color index}. */
-const pieces = new Map();   // key -> { data, mesh, box }
+const pieces = new Map();   // key -> { data, root, rig, live, box, boxes }
 const cells = new Map();    // "x,y,z" -> piece key
-const keyOf = b => `${b.x},${b.y},${b.z}`;
+const keyOf = b => `${b.p},${b.x},${b.y},${b.z},${b.r}`;
 const footprint = b => { const t = PARTS[b.p]; return b.r % 2 ? [t.d, t.w] : [t.w, t.d]; };
 
+// Solid boxes of a piece in world cells, turned to match its rotation.
+function solids(b) {
+  const t = PARTS[b.p];
+  return boxesOf(t).map(([x, y, z, w, h, d]) => {
+    const [X, Z] = [[x, z], [z, t.w - x - w], [t.w - x - w, t.d - z - d], [t.d - z - d, x]][b.r];
+    const [W, D] = b.r % 2 ? [d, w] : [w, d];
+    return [b.x + X, b.y + y, b.z + Z, W, h, D];
+  });
+}
 function* cellsOf(b) {
-  const [w, d] = footprint(b);
-  for (let x = 0; x < w; x++) for (let y = 0; y < PARTS[b.p].h; y++) for (let z = 0; z < d; z++)
-    yield `${b.x + x},${b.y + y},${b.z + z}`;
+  for (const [X, Y, Z, w, h, d] of solids(b))
+    for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) for (let z = 0; z < d; z++)
+      yield `${X + x},${Y + y},${Z + z}`;
 }
 function fits(b) {
   const [w, d] = footprint(b);
@@ -200,22 +492,20 @@ function pose(mesh, b) {
 }
 function insert(b) {
   if (!fits(b)) return false;
-  const mesh = new THREE.Mesh(partGeometry(b.p), materials[b.c]);
-  mesh.castShadow = mesh.receiveShadow = true;
-  pose(mesh, b);
-  scene.add(mesh);
-  const [w, d] = footprint(b), key = keyOf(b);
-  const box = new THREE.Box3(
-    new THREE.Vector3(b.x, b.y * LEVEL, b.z),
-    new THREE.Vector3(b.x + w, (b.y + PARTS[b.p].h) * LEVEL, b.z + d));
-  pieces.set(key, { data: b, mesh, box });
+  const item = { data: b, ...assemble(b.p, paintOf(b.c)) }, key = keyOf(b);
+  pose(item.root, b);
+  scene.add(item.root);
+  item.boxes = solids(b).map(([x, y, z, w, h, d]) => new THREE.Box3(
+    new THREE.Vector3(x, y * LEVEL, z), new THREE.Vector3(x + w, (y + h) * LEVEL, z + d)));
+  item.box = item.boxes.reduce((a, c) => a.union(c), new THREE.Box3());
+  pieces.set(key, item);
   for (const c of cellsOf(b)) cells.set(c, key);
   return true;
 }
 function take(b) {
   const key = keyOf(b), item = pieces.get(key);
   if (!item) return;
-  scene.remove(item.mesh);
+  scene.remove(item.root);
   for (const c of cellsOf(item.data)) cells.delete(c);
   pieces.delete(key);
 }
@@ -239,6 +529,7 @@ function changed() {
   $('undo').disabled = !past.length;
   $('redo').disabled = !future.length;
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(allData())); } catch {}
+  placeLights();
   refreshHover();
 }
 // Accept only well-formed pieces from files and storage.
@@ -250,29 +541,48 @@ function clean(list) {
 }
 
 /* ---------- Pointing ---------- */
+let night = false;
 const state = { tool: 'build', part: 'b42', color: 0, r: 0 };
-const ghost = new THREE.Mesh(partGeometry(state.part), new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.55, depthWrite: false }));
+const ghostMat = new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.55, depthWrite: false });
+const ghosts = {};
+let ghost = new THREE.Group();
+function showGhost(b, ok) {
+  ghost.visible = false;
+  if (!b) return;
+  if (!ghosts[b.p]) {
+    ghosts[b.p] = assemble(b.p, () => ghostMat).root;
+    ghosts[b.p].traverse(o => { o.castShadow = o.receiveShadow = false; });
+    scene.add(ghosts[b.p]);
+  }
+  ghost = ghosts[b.p];
+  ghost.visible = true;
+  ghostMat.color.set(ok ? COLORS[b.c][1] : '#ff2d2d');
+  pose(ghost, b);
+}
 const outline = new THREE.Box3Helper(new THREE.Box3(), '#ffffff');
-ghost.visible = outline.visible = false;
-scene.add(ghost, outline);
+outline.visible = false;
+scene.add(outline);
 
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), tmp = new THREE.Vector3();
 const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 let pointer = null, target = null;   // target: { item, point, normal }
-let candidate = null;
+let candidate = null, blocked = false;
 
 function aim(e) {
   ndc.set(e.x / innerWidth * 2 - 1, 1 - e.y / innerHeight * 2);
   ray.setFromCamera(ndc, camera);
   let best = null, dist = Infinity;
   for (const item of pieces.values()) {
-    if (!ray.ray.intersectBox(item.box, tmp)) continue;
-    const d = tmp.distanceToSquared(ray.ray.origin);
-    if (d < dist) { dist = d; best = { item, point: tmp.clone() }; }
+    if (!ray.ray.intersectsBox(item.box)) continue;
+    for (const box of item.boxes) {
+      if (!ray.ray.intersectBox(box, tmp)) continue;
+      const d = tmp.distanceToSquared(ray.ray.origin);
+      if (d < dist) { dist = d; best = { item, box, point: tmp.clone() }; }
+    }
   }
   if (best) {
     // The face is the one whose plane the hit point lies on.
-    const { min, max } = best.item.box, p = best.point;
+    const { min, max } = best.box, p = best.point;
     let err = Infinity;
     for (const a of ['x', 'y', 'z']) for (const [v, s] of [[min[a], -1], [max[a], 1]])
       if (Math.abs(p[a] - v) < err) { err = Math.abs(p[a] - v); best.normal = new THREE.Vector3(); best.normal[a] = s; }
@@ -287,6 +597,13 @@ function placement(t) {
   const [w, d] = footprint(b), { point: p, normal: n } = t;
   const along = (v, size, dir) => dir > 0 ? Math.round(v) : dir < 0 ? Math.round(v) - size : Math.round(v - size / 2);
   const clamp = (v, size) => Math.max(-HALF, Math.min(HALF - size, v));
+  if (PARTS[b.p].cat === 'plate') {   // base plates lie on the ground and line up in steps of four
+    const g = ray.ray.intersectPlane(ground, tmp);
+    if (!g) return null;
+    b.x = clamp(Math.round((g.x - w / 2) / 4) * 4, w);
+    b.z = clamp(Math.round((g.z - d / 2) / 4) * 4, d);
+    return b;
+  }
   b.x = clamp(along(p.x, w, n.x), w);
   b.z = clamp(along(p.z, d, n.z), d);
   b.y = Math.max(0, n.y ? Math.round(p.y / LEVEL) : Math.floor(p.y / LEVEL + 1e-4));
@@ -298,12 +615,8 @@ function placement(t) {
 function refreshHover() {
   target = pointer && aim(pointer);
   candidate = target && state.tool === 'build' ? placement(target) : null;
-  ghost.visible = !!candidate;
-  if (candidate) {
-    ghost.geometry = partGeometry(candidate.p);
-    ghost.material.color.set(COLORS[state.color][1]);
-    pose(ghost, candidate);
-  }
+  blocked = !!candidate && !fits(candidate);
+  showGhost(candidate, !blocked);
   outline.visible = state.tool !== 'build' && !!target?.item;
   if (outline.visible) outline.box.copy(target.item.box);
 }
@@ -313,6 +626,8 @@ function useTool(e, erase) {
   const item = target?.item;
   if (erase || state.tool === 'erase') { if (item) commit([item.data], []); }
   else if (state.tool === 'paint') { if (item && item.data.c !== state.color) commit([item.data], [{ ...item.data, c: state.color }]); }
+  else if (state.tool === 'play') { if (item) poke(item); }
+  else if (blocked) toast('Base plates need clear ground.');
   else if (candidate) commit([], [candidate]);
   if (e.pointerType === 'touch') { pointer = null; refreshHover(); }
 }
@@ -330,21 +645,115 @@ canvas.addEventListener('pointerup', e => {
 canvas.addEventListener('pointerleave', () => { pointer = null; refreshHover(); });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 
+/* ---------- Movement and light ---------- */
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const POKES = {   // t runs 0..1 over the given seconds
+  wobble: [0.6, (i, t) => { i.rig.rotation.z = Math.sin(t * Math.PI * 6) * (1 - t) * 0.1; }],
+  hop: [0.9, (i, t) => { i.rig.position.y = Math.sin(t * Math.PI) * 1.4; i.rig.rotation.y = t * Math.PI * 2; }],
+  drive: [3, (i, t) => { i.rig.position.x = Math.sin(t * Math.PI) ** 2 * 7; }],
+  launch: [6, (i, t) => {
+    i.rig.position.y = Math.sin(t * Math.PI) ** 2 * 32;
+    for (const n of i.live) { n.g.visible = t < 1; n.g.scale.y = 0.8 + Math.random() * 0.5; }
+  }],
+  swing: [2.4, (i, t) => { i.live[0].g.rotation.y = -Math.min(1, Math.sin(t * Math.PI) * 1.6) * 1.7; }],
+  boost: [4, (i, t) => { i.boost = Math.sin(t * Math.PI) * 12; }],
+};
+const poking = new Map();   // item -> { t, kind }
+function poke(item) {
+  if (!poking.has(item)) poking.set(item, { t: 0, kind: PARTS[item.data.p].poke ?? 'wobble' });
+}
+function animate(dt, now) {
+  for (const [item, a] of poking) {
+    const [seconds, step] = POKES[a.kind];
+    a.t = Math.min(1, a.t + dt / seconds);
+    step(item, a.t);
+    if (a.t === 1) { item.rig.position.set(0, 0, 0); item.rig.rotation.set(0, 0, 0); poking.delete(item); }
+  }
+  for (const item of pieces.values()) for (const n of item.live) {
+    const still = calm.matches, phase = now + item.data.x * 1.7 + item.data.z;
+    if (n.move === 'spin') n.g.rotation.z -= dt * ((still ? 0 : 1) + (item.boost ?? 0));
+    else if (still) continue;
+    else if (n.move === 'bob') n.g.position.y = n.y + 0.12 + Math.sin(phase * 1.2) * 0.12;
+    else if (n.move === 'wave') n.g.rotation.y = Math.sin(phase * 2) * 0.35;
+    else if (n.move === 'flicker') n.g.scale.set(1, 1 + Math.sin(phase * 11) * 0.12 + Math.sin(phase * 17) * 0.08, 1);
+  }
+}
+// A fixed set of lights goes to the lamps and fires nearest the middle of the view.
+const lights = Array.from({ length: 6 }, () => new THREE.PointLight('#ffb765', 0, 16, 1.5));
+scene.add(...lights);
+function placeLights() {
+  const lit = night ? [...pieces.values()].filter(i => PARTS[i.data.p].light) : [];
+  const far = i => i.root.position.distanceToSquared(controls.target);
+  lit.sort((a, b) => far(a) - far(b));
+  lights.forEach((l, n) => {
+    l.intensity = lit[n] ? 22 : 0;
+    if (lit[n]) l.position.copy(lit[n].root.position).y += PARTS[lit[n].data.p].light;
+  });
+}
+controls.addEventListener('end', placeLights);
+
 /* ---------- Interface ---------- */
 function $(id) { return document.getElementById(id); }
 function sync() {
   const press = (sel, test) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', test(b)));
   press('#tools button', b => b.dataset.tool === state.tool);
+  press('#tabs button', b => b.dataset.cat === tab);
   press('#parts button', b => b.dataset.part === state.part);
   press('#colors button', b => +b.dataset.color === state.color);
   refreshHover();
 }
 const set = patch => { Object.assign(state, patch); sync(); };
-for (const [id, t] of Object.entries(PARTS)) {
+let tab = 'block';
+function openTab(cat) {
+  tab = cat;
+  $('parts').replaceChildren(...Object.entries(PARTS).filter(([, t]) => t.cat === cat).map(([id, t]) => {
+    const b = document.createElement('button');
+    b.dataset.part = id;
+    b.append(thumbnail(id), t.name);
+    b.onclick = () => set({ part: id, tool: 'build', color: t.tint ?? state.color });
+    return b;
+  }));
+  $('parts').scrollLeft = 0;
+  sync();
+}
+Object.entries(CATS).forEach(([cat, name]) => {
   const b = document.createElement('button');
-  b.textContent = t.name; b.dataset.part = id;
-  b.onclick = () => set({ part: id, tool: 'build' });
-  $('parts').append(b);
+  b.textContent = name; b.dataset.cat = cat;
+  b.onclick = () => openTab(cat);
+  $('tabs').append(b);
+});
+$('parts').addEventListener('wheel', e => {
+  if (!e.deltaY || e.shiftKey) return;
+  e.preventDefault(); $('parts').scrollLeft += e.deltaY;
+}, { passive: false });
+
+// Pictures for the tray: draw the piece into a corner of the main canvas, then copy it out.
+const thumbs = {}, studio = new THREE.Scene(), lens = new THREE.OrthographicCamera();
+studio.background = new THREE.Color('#ffffff');
+{
+  const key = new THREE.DirectionalLight('#ffffff', 2.4);
+  key.position.set(3, 6, 5);
+  studio.add(new THREE.HemisphereLight('#ffffff', '#b8b0a0', 1.9), key);
+}
+function thumbnail(id) {
+  if (thumbs[id]) return thumbs[id];
+  const { root } = assemble(id, paintOf(PARTS[id].tint ?? 0));
+  studio.add(root);
+  const ball = new THREE.Box3().setFromObject(root).getBoundingSphere(new THREE.Sphere()), r = ball.radius * 0.95;
+  Object.assign(lens, { left: -r * 1.3, right: r * 1.3, top: r, bottom: -r, near: 0.1, far: 100 });
+  lens.position.copy(ball.center).add(new THREE.Vector3(20, 17, 28));
+  lens.lookAt(ball.center);
+  lens.updateProjectionMatrix();
+  const w = 104, h = 80, ratio = renderer.getPixelRatio(), c = document.createElement('canvas');
+  c.width = w * ratio; c.height = h * ratio;
+  renderer.setScissorTest(true);
+  renderer.setViewport(0, 0, w, h); renderer.setScissor(0, 0, w, h);
+  renderer.render(studio, lens);
+  c.getContext('2d').drawImage(canvas, 0, canvas.height - c.height, c.width, c.height, 0, 0, c.width, c.height);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, innerWidth, innerHeight);
+  studio.remove(root);
+  return thumbs[id] = c;
 }
 COLORS.forEach(([name, hex], i) => {
   const b = document.createElement('button');
@@ -383,16 +792,17 @@ $('photo').onclick = () => {
   download(canvas.toDataURL('image/png'), 'pegyard.png');
   refreshHover();
 };
-let night = false;
 function setNight(on) {
   night = on;
   document.body.classList.toggle('night', on);
   $('night').setAttribute('aria-pressed', on);
   scene.background = new THREE.Color(on ? '#1b2740' : '#cfe0e2');
-  scene.fog = new THREE.Fog(scene.background, 60, 140);
+  scene.fog = new THREE.Fog(scene.background, 90, 230);
+  shared.glow.emissiveIntensity = on ? 1.6 : 0.3;
   hemi.intensity = on ? 0.5 : 1.6;
   sun.intensity = on ? 0.9 : 2.4;
   sun.color.set(on ? '#a9c0ff' : '#fff1d6');
+  placeLights();
 }
 $('night').onclick = () => setNight(!night);
 
@@ -409,11 +819,13 @@ addEventListener('keydown', e => {
   else if (k === 'b') set({ tool: 'build' });
   else if (k === 'p') set({ tool: 'paint' });
   else if (k === 'e') set({ tool: 'erase' });
+  else if (k === 't') set({ tool: 'play' });
+  else if (Object.keys(CATS)[k - 1]) openTab(Object.keys(CATS)[k - 1]);
   else if (k === '[') set({ color: (state.color + n - 1) % n });
   else if (k === ']') set({ color: (state.color + 1) % n });
 });
 
-/* ---------- Starter build: a small lookout tower ---------- */
+/* ---------- Starter build: a lookout tower with neighbours ---------- */
 function starter() {
   const out = [], put = (p, x, y, z, c, r = 0) => out.push({ p, x, y, z, r, c });
   for (let i = 0; i < 5; i++) {
@@ -428,6 +840,12 @@ function starter() {
   put('b22', -1, 23, -1, 0);
   put('r22', -1, 0, 3, 6);
   put('b22', 6, 0, 4, 2); put('b11', 6, 3, 4, 2); put('b22', -8, 0, 5, 2); put('b21', -8, 3, 5, 2);
+  put('rds', 8, 0, -8, 2); put('rds', 8, 0, 0, 2); put('car', 11, 1, -3, 1, 1);
+  put('pnd', -16, 0, 4, 2); put('duck', -13, 1, 8, 1);
+  put('s66', -15, 0, -13, 8); put('rocket', -13, 1, -11, 0);
+  put('tree', 4, 0, -11, 2); put('tree', 1, 0, -14, 1); put('tree', -6, 0, -9, 2);
+  put('fire', 2, 0, 9, 7); put('gnome', 5, 0, 10, 3, 3); put('lamp', 6, 0, 0, 9); put('lamp', -5, 0, 4, 9);
+  put('balloon', 9, 20, -15, 5);
   return out;
 }
 
@@ -444,8 +862,18 @@ let saved = null;
 try { saved = clean(JSON.parse(localStorage.getItem(SAVE_KEY))); } catch {}
 (saved ?? starter()).forEach(insert);
 changed();
-sync();
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+openTab('block');
+let last = performance.now();
+renderer.setAnimationLoop(now => {
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+  last = now;
+  controls.update();
+  // The shadow area follows the view, in whole steps so shadow edges stay steady.
+  sun.target.position.set(Math.round(controls.target.x / 4) * 4, 0, Math.round(controls.target.z / 4) * 4);
+  sun.position.copy(sun.target.position).add(sunOffset);
+  animate(dt, now / 1000);
+  renderer.render(scene, camera);
+});
 </script>
 </body>
 </html>

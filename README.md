@@ -2,7 +2,9 @@
 
 A brick-building sandbox that runs in the browser, made with [three.js](https://threejs.org).
 
-Stack hex-pegged blocks, slabs, ramps and posts on an open yard. Pieces snap to the grid and settle onto whatever is below them. Your build is saved in the browser as you go.
+**Play it: https://jtwebguy.github.io/pegyard/**
+
+Stack hex-pegged blocks, slabs and shapes on an open yard. Lay base plates, roads and ponds to grow it, then add objects like a car, a rocket or a windmill. Pieces snap to the grid and settle onto whatever is below them. Your build is saved in the browser as you go.
 
 ## Run it
 
@@ -25,6 +27,8 @@ Then go to http://localhost:8000. You need an internet connection, because three
 | Scroll | Zoom |
 | R | Rotate the piece |
 | B / P / E | Build, paint, erase |
+| T | Play: click things to make them move |
+| 1 to 5 | Switch parts tab |
 | [ and ] | Change color |
 | Ctrl+Z / Ctrl+Y | Undo, redo |
 
@@ -35,5 +39,7 @@ Then go to http://localhost:8000. You need an internet connection, because three
 Add an entry to `PARTS` in `index.html`. Width and depth are in grid cells, and height is in levels (a standard block is three):
 
 ```js
-b62: { name: 'Block 6×2', w: 6, d: 2, h: 3 },
+b82: { cat: 'block', name: 'Block 8×2', w: 8, d: 2, h: 3 },
 ```
+
+For a custom shape, add a drawing function to `SHAPES` and name it in the piece's `make` field.
